@@ -22,15 +22,15 @@ struct ContentView: View {
     }
 
     private var homeScreen: some View {
-        AppWindowCard(title: "GIF to Live Photo") {
+        AppWindowCard(title: "Media to Live Photo") {
             HStack(spacing: 28) {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text("Turn playful GIF loops into polished Live Photos.")
+                        Text("Turn short GIFs and videos into polished Live Photos.")
                             .font(.system(size: 40, weight: .bold, design: .rounded))
                             .foregroundStyle(AppPalette.ink)
 
-                        Text("Pick a GIF, tune the motion, and export a paired still image plus MOV resource that Photos can recognize as a Live Photo.")
+                        Text("Pick a GIF or video, tune the output, and export a paired still image plus MOV resource that Photos can recognize as a Live Photo.")
                             .font(.system(size: 16, weight: .medium, design: .rounded))
                             .foregroundStyle(AppPalette.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -51,7 +51,7 @@ struct ContentView: View {
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
                                 .foregroundStyle(.white.opacity(0.95))
 
-                            FlowStep(index: 1, title: "Choose GIF", detail: "Load one animated GIF from your Mac.")
+                            FlowStep(index: 1, title: "Choose Media", detail: "Load one animated GIF or short video from your Mac.")
                             FlowStep(index: 2, title: "Preview and tune", detail: "Adjust duration, frame rate, crop, and enhancements.")
                             FlowStep(index: 3, title: "Export Live Photo", detail: "Create a paired JPG + MOV set ready for Photos.")
                         }
@@ -63,11 +63,11 @@ struct ContentView: View {
 
                 VStack(alignment: .leading, spacing: 18) {
                     actionPanel(
-                        title: "Source GIF",
-                        subtitle: "Choose the animation to convert.",
-                        body: viewModel.gifURL?.path ?? "No file selected yet.",
-                        buttonTitle: "Choose GIF",
-                        buttonAction: viewModel.chooseGIF
+                        title: "Source Media",
+                        subtitle: "Choose the GIF or video to convert.",
+                        body: viewModel.sourceURL?.path ?? "No file selected yet.",
+                        buttonTitle: "Choose Media",
+                        buttonAction: viewModel.chooseSourceMedia
                     )
 
                     actionPanel(
@@ -97,7 +97,7 @@ struct ContentView: View {
                     .background(AppPalette.softCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
                     HStack(spacing: 12) {
-                        SmallStatCard(title: "Frames", value: "\(viewModel.previewMetadata?.frameCount ?? 0)")
+                        SmallStatCard(title: viewModel.previewMetadata?.detailLabel ?? "Source", value: viewModel.previewMetadata?.detailValue ?? "-")
                         SmallStatCard(title: "Duration", value: durationText(viewModel.previewMetadata?.totalDuration ?? 0))
                         SmallStatCard(title: "Size", value: byteCountText(viewModel.previewMetadata?.fileSize ?? 0))
                     }
@@ -133,13 +133,13 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 32) {
                         HStack(alignment: .top, spacing: 32) {
                             previewColumn(
-                                title: "Original GIF Preview",
+                                title: "Original Media Preview",
                                 accent: AppPalette.grayAccent,
                                 image: viewModel.sourcePreviewImage,
                                 info: [
                                     "Duration: \(durationText(viewModel.previewMetadata?.totalDuration ?? 0))",
                                     "Resolution: \(viewModel.previewMetadata?.sizeText ?? "-")",
-                                    "Frames: \(viewModel.previewMetadata?.frameCount ?? 0)"
+                                    sourceDetailText
                                 ],
                                 buttonTitle: "Source"
                             )
@@ -149,7 +149,7 @@ struct ContentView: View {
                                 accent: AppPalette.primary,
                                 image: viewModel.outputPreviewImage ?? viewModel.sourcePreviewImage,
                                 info: [
-                                    "Duration: \(durationText((viewModel.previewMetadata?.totalDuration ?? 0) * viewModel.conversionSettings.durationMultiplier))",
+                                    "Duration: \(durationText(predictedDuration))",
                                     "Resolution: \(predictedResolutionText)",
                                     "Est. size: \(estimatedOutputText)"
                                 ],
@@ -295,7 +295,7 @@ struct ContentView: View {
                     spacer(24)
                     headline("Conversion Complete!")
                     spacer(8)
-                    caption("Your GIF has been exported as a paired Live Photo resource set.")
+                    caption("Your source media has been exported as a paired Live Photo resource set.")
                     spacer(32)
 
                     HStack(spacing: 16) {
@@ -371,12 +371,17 @@ struct ContentView: View {
 
             HStack(alignment: .top, spacing: 32) {
                 VStack(alignment: .leading, spacing: 18) {
-                    sliderCard(title: "Live Photo Duration", valueText: durationText((viewModel.previewMetadata?.totalDuration ?? 0) * viewModel.conversionSettings.durationMultiplier), value: $viewModel.conversionSettings.durationMultiplier, range: 0.6 ... 2.4)
+                    if isGIFSource {
+                        sliderCard(title: "Live Photo Duration", valueText: durationText((viewModel.previewMetadata?.totalDuration ?? 0) * viewModel.conversionSettings.durationMultiplier), value: $viewModel.conversionSettings.durationMultiplier, range: 0.6 ... 2.4)
 
-                    sliderCard(title: "Output Frame Rate", valueText: "\(viewModel.conversionSettings.frameRate) FPS", value: Binding(
-                        get: { Double(viewModel.conversionSettings.frameRate) },
-                        set: { viewModel.conversionSettings.frameRate = Int($0.rounded()) }
-                    ), range: 12 ... 30)
+                        sliderCard(title: "Output Frame Rate", valueText: "\(viewModel.conversionSettings.frameRate) FPS", value: Binding(
+                            get: { Double(viewModel.conversionSettings.frameRate) },
+                            set: { viewModel.conversionSettings.frameRate = Int($0.rounded()) }
+                        ), range: 12 ... 30)
+                    } else {
+                        infoCard(title: "Video Timing", detail: "The source video's natural timing is preserved for the Live Photo motion clip.")
+                        infoCard(title: "Frame Sampling", detail: "Video exports reuse the original motion instead of rebuilding frames like GIF sources do.")
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
 
@@ -384,13 +389,18 @@ struct ContentView: View {
                     sliderCard(title: "Output Quality", valueText: "\(Int(viewModel.conversionSettings.quality * 100))%", value: $viewModel.conversionSettings.quality, range: 0.4 ... 1.0)
 
                     VStack(alignment: .leading, spacing: 12) {
-                        settingTitle("Loop Mode")
-                        HStack(spacing: 12) {
-                            ForEach(LoopMode.allCases) { mode in
-                                selectablePill(title: mode.title, isSelected: viewModel.conversionSettings.loopMode == mode) {
-                                    viewModel.conversionSettings.loopMode = mode
+                        if isGIFSource {
+                            settingTitle("Loop Mode")
+                            HStack(spacing: 12) {
+                                ForEach(LoopMode.allCases) { mode in
+                                    selectablePill(title: mode.title, isSelected: viewModel.conversionSettings.loopMode == mode) {
+                                        viewModel.conversionSettings.loopMode = mode
+                                    }
                                 }
                             }
+                        } else {
+                            settingTitle("Playback")
+                            infoCard(title: "Original Motion", detail: "Video inputs keep their original forward playback and ignore GIF loop controls.")
                         }
                     }
                 }
@@ -659,6 +669,25 @@ struct ContentView: View {
         )
     }
 
+    private func infoCard(title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundStyle(AppPalette.ink)
+            Text(detail)
+                .font(.system(size: 13, weight: .medium, design: .rounded))
+                .foregroundStyle(AppPalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(AppPalette.stroke, lineWidth: 1)
+        )
+    }
+
     private func placeholderPreview(height: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: 16, style: .continuous)
             .fill(
@@ -772,8 +801,8 @@ struct ContentView: View {
     }
 
     private var previewTitle: String {
-        if let gifURL = viewModel.gifURL {
-            return "Preview - \(gifURL.lastPathComponent)"
+        if let sourceURL = viewModel.sourceURL {
+            return "Preview - \(sourceURL.lastPathComponent)"
         }
         return "Preview"
     }
@@ -791,12 +820,45 @@ struct ContentView: View {
         return viewModel.previewMetadata?.sizeText ?? "-"
     }
 
+    private var predictedDuration: Double {
+        guard let metadata = viewModel.previewMetadata else {
+            return 0
+        }
+
+        switch metadata.kind {
+        case .gif:
+            return metadata.totalDuration * viewModel.conversionSettings.durationMultiplier
+        case .video:
+            return metadata.totalDuration
+        }
+    }
+
+    private var sourceDetailText: String {
+        guard let metadata = viewModel.previewMetadata else {
+            return "Source: -"
+        }
+
+        return "\(metadata.detailLabel): \(metadata.detailValue)"
+    }
+
+    private var isGIFSource: Bool {
+        viewModel.previewMetadata?.kind == .gif
+    }
+
     private var estimatedOutputText: String {
-        guard let fileSize = viewModel.previewMetadata?.fileSize else {
+        guard let metadata = viewModel.previewMetadata else {
             return "-"
         }
-        let multiplier = 1 + viewModel.conversionSettings.quality * 0.55 + (viewModel.conversionSettings.durationMultiplier - 1) * 0.2
-        let estimate = Int64(Double(fileSize) * multiplier)
+
+        let multiplier: Double
+        switch metadata.kind {
+        case .gif:
+            multiplier = 1 + viewModel.conversionSettings.quality * 0.55 + (viewModel.conversionSettings.durationMultiplier - 1) * 0.2
+        case .video:
+            multiplier = 0.72 + viewModel.conversionSettings.quality * 0.42
+        }
+
+        let estimate = Int64(Double(metadata.fileSize) * multiplier)
         return byteCountText(estimate)
     }
 

@@ -1,6 +1,29 @@
 import AppKit
 import Foundation
 
+enum SourceMediaKind: String {
+    case gif
+    case video
+
+    var title: String {
+        switch self {
+        case .gif:
+            return "GIF"
+        case .video:
+            return "Video"
+        }
+    }
+
+    var pickerDescription: String {
+        switch self {
+        case .gif:
+            return "animated GIF"
+        case .video:
+            return "video"
+        }
+    }
+}
+
 enum AppScreen: String {
     case home
     case preview
@@ -82,7 +105,8 @@ struct LivePhotoConversionSettings {
     var enhanceColor = true
 }
 
-struct GIFPreviewMetadata {
+struct SourcePreviewMetadata {
+    let kind: SourceMediaKind
     let frameCount: Int
     let totalDuration: Double
     let size: CGSize
@@ -91,13 +115,31 @@ struct GIFPreviewMetadata {
     var sizeText: String {
         "\(Int(size.width)) × \(Int(size.height))"
     }
+
+    var detailLabel: String {
+        switch kind {
+        case .gif:
+            return "Frames"
+        case .video:
+            return "Source"
+        }
+    }
+
+    var detailValue: String {
+        switch kind {
+        case .gif:
+            return "\(frameCount)"
+        case .video:
+            return kind.title
+        }
+    }
 }
 
 struct ConversionProgressState {
     var overallFraction: Double = 0
     var currentFileFraction: Double = 0
     var title = "Converting file"
-    var subtitle = "Preparing GIF frames..."
+    var subtitle = "Preparing source media..."
     var currentFileName = ""
     var estimatedRemaining = "Estimating..."
 }
