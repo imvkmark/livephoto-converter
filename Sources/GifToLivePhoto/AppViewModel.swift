@@ -1,0 +1,368 @@
+import AppKit
+import Foundation
+import Photos
+import UniformTypeIdentifiers
+
+@MainActor
+final class AppViewModel: ObservableObject {
+    @Published var currentScreen: AppScreen = .home
+    @Published var gifURL: URL?
+    @Published var outputDirectoryURL: URL?
+    @Published var outputName = ""
+    @Published var statusMessage = "Select a GIF to start building a Live Photo."
+    @Published var isConverting = false
+    @Published var result: LivePhotoConversionResult?
+    @Published var previewMetadata: GIFPreviewMetadata?
+    @Published var conversionSettings = LivePhotoConversionSettings.default
+    @Published var progressState = ConversionProgressState()
+    @Published var conversionSummary: ConversionSummary?
+    @Published var sourcePreviewImage: NSImage?
+    @Published var outputPreviewImage: NSImage?
+
+    private let converter = LivePhotoConverter()
+    private var cancellationToken: ConversionCancellationToken?
+
+    init() {
+        outputDirectoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        restoreDefaultSettings()
+    }
+
+    var canContinue: Bool {
+        gifURL != nil && previewMetadata != nil
+    }
+
+    var currentFileDisplayName: String {
+        gifURL?.lastPathComponent ?? "No GIF selected"
+    }
+
+    func chooseGIF() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.gif]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+
+        guard panel.runModal() == .OK, let selectedURL = panel.url else {
+            return
+        }
+
+        Task {
+            await loadGIF(from: selectedURL)
+        }
+    }
+
+    func chooseOutputDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = outputDirectoryURL
+
+        guard panel.runModal() == .OK, let selectedURL = panel.url else {
+            return
+        }
+
+        outputDirectoryURL = selectedURL
+        statusMessage = "Output folder updated."
+    }
+
+    func goToPreview() {
+        guard canContinue else {
+            statusMessage = "Choose a GIF first."
+            return
+        }
+
+        currentScreen = .preview
+    }
+
+    func goHome() {
+        currentScreen = .home
+        if !isConverting {
+            statusMessage = "Select a GIF to start building a Live Photo."
+        }
+    }
+
+    func saveDefaultSettings() {
+        let defaults = UserDefaults.standard
+        defaults.set(conversionSettings.durationMultiplier, forKey: "settings.durationMultiplier")
+        defaults.set(conversionSettings.frameRate, forKey: "settings.frameRate")
+        defaults.set(conversionSettings.quality, forKey: "settings.quality")
+        defaults.set(conversionSettings.loopMode.rawValue, forKey: "settings.loopMode")
+        defaults.set(conversionSettings.cropMode.rawValue, forKey: "settings.cropMode")
+        defaults.set(conversionSettings.sharpen, forKey: "settings.sharpen")
+        defaults.set(conversionSettings.enhanceColor, forKey: "settings.enhanceColor")
+        statusMessage = "Saved the current tuning controls as your default preset."
+    }
+
+    func startConversion() async {
+        guard let gifURL else {
+            statusMessage = "Select a GIF first."
+            return
+        }
+
+        guard let outputDirectoryURL else {
+            statusMessage = "Choose an output folder first."
+            return
+        }
+
+        let trimmedName = outputName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            statusMessage = "Enter an export name."
+            return
+        }
+
+        isConverting = true
+        result = nil
+        conversionSummary = nil
+        outputPreviewImage = nil
+        currentScreen = .converting
+        progressState = ConversionProgressState(
+            overallFraction: 0.02,
+            currentFileFraction: 0.02,
+            title: "Converting file",
+            subtitle: "Preparing \(gifURL.lastPathComponent)...",
+            currentFileName: gifURL.lastPathComponent,
+            estimatedRemaining: "Estimating..."
+        )
+        statusMessage = "Building Live Photo resources..."
+
+        let startDate = Date()
+        let token = ConversionCancellationToken()
+        cancellationToken = token
+
+        do {
+            let conversionResult = try await runConversion(
+                gifURL: gifURL,
+                outputDirectoryURL: outputDirectoryURL,
+                outputName: Self.sanitizedFileName(from: trimmedName),
+                settings: conversionSettings,
+                token: token
+            )
+
+            let elapsed = Date().timeIntervalSince(startDate)
+            let totalSize = Self.totalSize(of: [conversionResult.stillImageURL, conversionResult.pairedVideoURL])
+            result = conversionResult
+            conversionSummary = ConversionSummary(
+                result: conversionResult,
+                elapsedTime: elapsed,
+                totalFileSize: totalSize,
+                outputDirectory: outputDirectoryURL
+            )
+            outputPreviewImage = NSImage(contentsOf: conversionResult.stillImageURL)
+            progressState.overallFraction = 1
+            progressState.currentFileFraction = 1
+            progressState.subtitle = "Finished \(gifURL.lastPathComponent)."
+            progressState.estimatedRemaining = "0s remaining"
+            currentScreen = .completed
+            statusMessage = "Done. Your Live Photo pair is ready."
+        } catch {
+            currentScreen = .preview
+            statusMessage = error.localizedDescription
+        }
+
+        cancellationToken = nil
+        isConverting = false
+    }
+
+    func cancelConversion() {
+        cancellationToken?.cancel()
+        statusMessage = "Cancelling conversion..."
+    }
+
+    func revealResult(_ url: URL?) {
+        guard let url else {
+            return
+        }
+
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func openOutputFolder() {
+        guard let directory = conversionSummary?.outputDirectory ?? outputDirectoryURL else {
+            return
+        }
+
+        NSWorkspace.shared.open(directory)
+    }
+
+    func importToPhotos() {
+        guard let result else {
+            return
+        }
+
+        PHPhotoLibrary.requestAuthorization { [weak self] status in
+            guard let self else { return }
+            guard status == .authorized || status == .limited else {
+                Task { @MainActor in
+                    self.statusMessage = "Photos access was not granted."
+                }
+                return
+            }
+
+            PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                let options = PHAssetResourceCreationOptions()
+                request.addResource(with: .photo, fileURL: result.stillImageURL, options: options)
+                request.addResource(with: .pairedVideo, fileURL: result.pairedVideoURL, options: options)
+            } completionHandler: { success, error in
+                Task { @MainActor in
+                    self.statusMessage = success ? "Imported into Photos." : (error?.localizedDescription ?? "Photos import failed.")
+                }
+            }
+        }
+    }
+
+    func sendViaAirDrop() {
+        guard let result else {
+            return
+        }
+
+        guard let service = NSSharingService(named: .sendViaAirDrop) else {
+            statusMessage = "AirDrop is unavailable on this Mac."
+            return
+        }
+
+        service.perform(withItems: [result.stillImageURL, result.pairedVideoURL])
+        statusMessage = "Opening AirDrop share sheet..."
+    }
+
+    func setWallpaper() {
+        guard let stillImageURL = result?.stillImageURL else {
+            return
+        }
+
+        do {
+            try NSScreen.screens.forEach { screen in
+                try NSWorkspace.shared.setDesktopImageURL(stillImageURL, for: screen, options: [:])
+            }
+            statusMessage = "The still frame is now your desktop wallpaper."
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    func convertMore() {
+        result = nil
+        conversionSummary = nil
+        outputPreviewImage = nil
+        sourcePreviewImage = nil
+        previewMetadata = nil
+        gifURL = nil
+        outputName = ""
+        currentScreen = .home
+        statusMessage = "Select another GIF to start a new conversion."
+    }
+
+    private func loadGIF(from url: URL) async {
+        do {
+            let payload = try await analyzeGIF(url: url)
+            gifURL = url
+            previewMetadata = payload.metadata
+            sourcePreviewImage = payload.previewImage
+            result = nil
+            conversionSummary = nil
+            outputPreviewImage = nil
+            statusMessage = "GIF loaded. Tune the conversion before exporting."
+            if outputName.isEmpty {
+                outputName = url.deletingPathExtension().lastPathComponent
+            }
+            currentScreen = .preview
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    private func analyzeGIF(url: URL) async throws -> (previewImage: NSImage?, metadata: GIFPreviewMetadata) {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let decoded = try GIFDecoder.decode(url: url)
+                    let fileAttributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                    let fileSize = (fileAttributes[.size] as? NSNumber)?.int64Value ?? 0
+                    let previewIndex = min(decoded.frames.count / 2, max(decoded.frames.count - 1, 0))
+                    let previewImage = NSImage(cgImage: decoded.frames[previewIndex].cgImage, size: decoded.size)
+                    let metadata = GIFPreviewMetadata(
+                        frameCount: decoded.frames.count,
+                        totalDuration: decoded.totalDuration,
+                        size: decoded.size,
+                        fileSize: fileSize
+                    )
+                    continuation.resume(returning: (previewImage, metadata))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func runConversion(
+        gifURL: URL,
+        outputDirectoryURL: URL,
+        outputName: String,
+        settings: LivePhotoConversionSettings,
+        token: ConversionCancellationToken
+    ) async throws -> LivePhotoConversionResult {
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let converter = LivePhotoConverter()
+                    let value = try converter.convert(
+                        gifAt: gifURL,
+                        outputDirectory: outputDirectoryURL,
+                        baseName: outputName,
+                        settings: settings,
+                        cancellationToken: token,
+                        progress: { progress in
+                            DispatchQueue.main.async {
+                                self.progressState.overallFraction = progress.fraction
+                                self.progressState.currentFileFraction = progress.currentFileFraction
+                                self.progressState.title = "Converting file"
+                                self.progressState.subtitle = progress.stage
+                                self.progressState.currentFileName = gifURL.lastPathComponent
+                                self.progressState.estimatedRemaining = self.remainingTimeText(for: progress.fraction)
+                            }
+                        }
+                    )
+                    continuation.resume(returning: value)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func remainingTimeText(for fraction: Double) -> String {
+        guard fraction > 0.02 else {
+            return "Estimating..."
+        }
+
+        let remaining = Int(((1 - fraction) * 18).rounded(.up))
+        return remaining > 0 ? "\(remaining)s remaining" : "Almost done"
+    }
+
+    private func restoreDefaultSettings() {
+        let defaults = UserDefaults.standard
+        conversionSettings.durationMultiplier = defaults.object(forKey: "settings.durationMultiplier") as? Double ?? 1.0
+        conversionSettings.frameRate = defaults.object(forKey: "settings.frameRate") as? Int ?? 24
+        conversionSettings.quality = defaults.object(forKey: "settings.quality") as? Double ?? 0.85
+        conversionSettings.loopMode = LoopMode(rawValue: defaults.string(forKey: "settings.loopMode") ?? "repeatPlayback") ?? .repeatPlayback
+        conversionSettings.cropMode = CropMode(rawValue: defaults.string(forKey: "settings.cropMode") ?? "original") ?? .original
+        conversionSettings.sharpen = defaults.object(forKey: "settings.sharpen") as? Bool ?? false
+        conversionSettings.enhanceColor = defaults.object(forKey: "settings.enhanceColor") as? Bool ?? true
+    }
+
+    private static func totalSize(of urls: [URL]) -> Int64 {
+        urls.reduce(0) { partialResult, url in
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+            return partialResult + size
+        }
+    }
+
+    private static func sanitizedFileName(from value: String) -> String {
+        let invalidCharacters = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+        let components = value.components(separatedBy: invalidCharacters)
+        let collapsed = components.joined(separator: "-")
+        return collapsed.isEmpty ? "LivePhoto" : collapsed
+    }
+}

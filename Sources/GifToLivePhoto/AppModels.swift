@@ -1,0 +1,132 @@
+import AppKit
+import Foundation
+
+enum AppScreen: String {
+    case home
+    case preview
+    case converting
+    case completed
+}
+
+enum LoopMode: String, CaseIterable, Identifiable {
+    case noLoop
+    case repeatPlayback
+    case bounce
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .noLoop:
+            return "No Loop"
+        case .repeatPlayback:
+            return "Loop"
+        case .bounce:
+            return "Bounce"
+        }
+    }
+}
+
+enum CropMode: String, CaseIterable, Identifiable {
+    case original
+    case square
+    case vertical
+    case landscape
+    case standard
+    case custom
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .original:
+            return "Original"
+        case .square:
+            return "1:1"
+        case .vertical:
+            return "9:16"
+        case .landscape:
+            return "16:9"
+        case .standard:
+            return "4:3"
+        case .custom:
+            return "3:2"
+        }
+    }
+
+    var aspectRatio: CGFloat? {
+        switch self {
+        case .original:
+            return nil
+        case .square:
+            return 1
+        case .vertical:
+            return 9.0 / 16.0
+        case .landscape:
+            return 16.0 / 9.0
+        case .standard:
+            return 4.0 / 3.0
+        case .custom:
+            return 3.0 / 2.0
+        }
+    }
+}
+
+struct LivePhotoConversionSettings {
+    var durationMultiplier: Double = 1.0
+    var frameRate: Int = 24
+    var quality: Double = 0.85
+    var loopMode: LoopMode = .repeatPlayback
+    var cropMode: CropMode = .original
+    var sharpen = false
+    var enhanceColor = true
+}
+
+struct GIFPreviewMetadata {
+    let frameCount: Int
+    let totalDuration: Double
+    let size: CGSize
+    let fileSize: Int64
+
+    var sizeText: String {
+        "\(Int(size.width)) × \(Int(size.height))"
+    }
+}
+
+struct ConversionProgressState {
+    var overallFraction: Double = 0
+    var currentFileFraction: Double = 0
+    var title = "Converting file"
+    var subtitle = "Preparing GIF frames..."
+    var currentFileName = ""
+    var estimatedRemaining = "Estimating..."
+}
+
+struct ConversionSummary {
+    let result: LivePhotoConversionResult
+    let elapsedTime: TimeInterval
+    let totalFileSize: Int64
+    let outputDirectory: URL
+
+    var totalFileSizeText: String {
+        ByteCountFormatter.string(fromByteCount: totalFileSize, countStyle: .file)
+    }
+
+    var elapsedText: String {
+        if elapsedTime < 1 {
+            return "<1s"
+        }
+
+        return "\(Int(elapsedTime.rounded()))s"
+    }
+}
+
+extension LivePhotoConversionSettings {
+    static let `default` = LivePhotoConversionSettings()
+}
+
+extension Double {
+    func clamped(to range: ClosedRange<Double>) -> Double {
+        min(max(self, range.lowerBound), range.upperBound)
+    }
+}

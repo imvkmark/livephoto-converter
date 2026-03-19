@@ -1,0 +1,14 @@
+.DS_Store
+
+# SwiftPM build output
+.build/
+
+# Xcode user data and local state
+DerivedData/
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+
+# Playgrounds
+timeline.xctimeline
+playground.xcworkspace/
