@@ -2,6 +2,7 @@
 
 # SwiftPM build output
 .build/
+.swiftpm/
 
 # Xcode user data and local state
 DerivedData/
