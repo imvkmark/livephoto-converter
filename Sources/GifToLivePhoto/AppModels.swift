@@ -26,6 +26,7 @@ enum SourceMediaKind: String {
 
 enum AppScreen: String {
     case home
+    case videoCrop
     case preview
     case converting
     case completed
@@ -103,6 +104,30 @@ struct LivePhotoConversionSettings {
     var cropMode: CropMode = .original
     var sharpen = false
     var enhanceColor = true
+    var videoClip = VideoClipSettings()
+}
+
+struct VideoClipSettings: Equatable {
+    var startTime: Double = 0
+    var endTime: Double? = nil
+
+    func clamped(to sourceDuration: Double, minimumDuration: Double = 0.1) -> VideoClipSettings {
+        let boundedDuration = max(0, sourceDuration)
+        let safeMinimum = min(max(minimumDuration, 0), boundedDuration)
+        let clampedStart = min(max(startTime, 0), max(boundedDuration - safeMinimum, 0))
+        let resolvedEnd = min(max(endTime ?? boundedDuration, clampedStart + safeMinimum), boundedDuration)
+
+        return VideoClipSettings(startTime: clampedStart, endTime: resolvedEnd)
+    }
+
+    func resolvedEndTime(for sourceDuration: Double) -> Double {
+        clamped(to: sourceDuration).endTime ?? max(0, sourceDuration)
+    }
+
+    func resolvedDuration(for sourceDuration: Double) -> Double {
+        let clamped = clamped(to: sourceDuration)
+        return max(0, (clamped.endTime ?? sourceDuration) - clamped.startTime)
+    }
 }
 
 struct SourcePreviewMetadata {

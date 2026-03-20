@@ -216,6 +216,8 @@ struct LivePhotoConverter {
             throw LivePhotoConverterError.videoTrackUnavailable
         }
 
+        let clipRange = videoClipTimeRange(for: asset, settings: settings)
+
         let sourceSize = absoluteVideoSize(for: videoTrack)
         let outputSize = videoSize(for: sourceSize, cropMode: settings.cropMode)
         let assetIdentifier = UUID().uuidString
@@ -230,7 +232,7 @@ struct LivePhotoConverter {
         try checkCancellation(cancellationToken)
         progress(.init(fraction: 0.2, currentFileFraction: 0.2, stage: "Preparing still image"))
 
-        let previewTime = CMTime(seconds: max(asset.duration.seconds / 2, 0), preferredTimescale: timescale)
+        let previewTime = clipRange.start + CMTime(seconds: max(clipRange.duration.seconds / 2, 0), preferredTimescale: timescale)
         let stillFrame = try generateStillImage(from: asset, at: previewTime)
         let processedStill = try processedImage(from: stillFrame, outputSize: outputSize, settings: settings)
         try writeStillImage(processedStill, to: stillImageURL, assetIdentifier: assetIdentifier, quality: settings.quality)
@@ -241,6 +243,7 @@ struct LivePhotoConverter {
         try writeMotionVideo(
             from: asset,
             videoTrack: videoTrack,
+            timeRange: clipRange,
             outputSize: outputSize,
             to: pairedVideoURL,
             assetIdentifier: assetIdentifier,
@@ -369,6 +372,7 @@ struct LivePhotoConverter {
     private func writeMotionVideo(
         from asset: AVAsset,
         videoTrack: AVAssetTrack,
+        timeRange: CMTimeRange,
         outputSize: CGSize,
         to url: URL,
         assetIdentifier: String,
@@ -389,6 +393,7 @@ struct LivePhotoConverter {
             throw LivePhotoConverterError.readerSetupFailed
         }
         reader.add(readerOutput)
+        reader.timeRange = timeRange
 
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let averageBitRate = max(2_000_000, Int(Double(outputSize.width * outputSize.height) * 7.5 * settings.quality))
@@ -442,7 +447,7 @@ struct LivePhotoConverter {
 
         writer.startSession(atSourceTime: .zero)
 
-        let stillTime = CMTime(seconds: asset.duration.seconds / 2, preferredTimescale: timescale)
+        let stillTime = CMTime(seconds: timeRange.duration.seconds / 2, preferredTimescale: timescale)
         try appendStillImageTimeMetadata(
             at: stillTime,
             duration: CMTime(seconds: 0.03, preferredTimescale: timescale),
@@ -450,7 +455,7 @@ struct LivePhotoConverter {
             input: metadataInput
         )
 
-        let estimatedFrameCount = max(Int((asset.duration.seconds * Double(max(videoTrack.nominalFrameRate, 1))).rounded()), 1)
+        let estimatedFrameCount = max(Int((timeRange.duration.seconds * Double(max(videoTrack.nominalFrameRate, 1))).rounded()), 1)
         var processedFrames = 0
         let trackTransform = videoTrack.preferredTransform
 
@@ -467,13 +472,14 @@ struct LivePhotoConverter {
             }
 
             let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            let outputPresentationTime = max(CMTime.zero, presentationTime - timeRange.start)
             let processedFrame = try processedImage(from: imageBuffer, applying: trackTransform, outputSize: outputSize, settings: settings)
             guard let pixelBufferPool = pixelBufferAdaptor.pixelBufferPool else {
                 throw LivePhotoConverterError.pixelBufferCreationFailed
             }
 
             let buffer = try makePixelBuffer(from: processedFrame, size: outputSize, pool: pixelBufferPool)
-            guard pixelBufferAdaptor.append(buffer, withPresentationTime: presentationTime) else {
+            guard pixelBufferAdaptor.append(buffer, withPresentationTime: outputPresentationTime) else {
                 throw writer.error ?? LivePhotoConverterError.appendFailed
             }
 
@@ -635,6 +641,14 @@ struct LivePhotoConverter {
     private func absoluteVideoSize(for track: AVAssetTrack) -> CGSize {
         let transformed = track.naturalSize.applying(track.preferredTransform)
         return CGSize(width: abs(transformed.width), height: abs(transformed.height))
+    }
+
+    private func videoClipTimeRange(for asset: AVAsset, settings: LivePhotoConversionSettings) -> CMTimeRange {
+        let assetDuration = max(asset.duration.seconds, 0)
+        let clip = settings.videoClip.clamped(to: assetDuration)
+        let start = CMTime(seconds: clip.startTime, preferredTimescale: timescale)
+        let end = CMTime(seconds: clip.endTime ?? assetDuration, preferredTimescale: timescale)
+        return CMTimeRange(start: start, end: end)
     }
 
     private func aspectFillRect(sourceSize: CGSize, canvasSize: CGSize) -> CGRect {

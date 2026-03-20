@@ -42,6 +42,58 @@ final class LivePhotoConverterTests: XCTestCase {
         try assertLivePhotoOutputs(result, expectedBaseName: "video-output")
     }
 
+    func testVideoConversionTrimsToSelectedClipRange() throws {
+        let workspace = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let videoURL = workspace.appendingPathComponent("trimmed.mov")
+        try writeSampleVideo(to: videoURL)
+
+        var settings = LivePhotoConversionSettings.default
+        settings.videoClip = VideoClipSettings(startTime: 0.2, endTime: 0.4)
+
+        let result = try LivePhotoConverter().convert(
+            sourceAt: videoURL,
+            kind: .video,
+            outputDirectory: workspace,
+            baseName: "trimmed-output",
+            settings: settings
+        )
+
+        try assertLivePhotoOutputs(result, expectedBaseName: "trimmed-output")
+
+        let asset = AVURLAsset(url: result.pairedVideoURL)
+        XCTAssertGreaterThan(asset.duration.seconds, 0.1)
+        XCTAssertLessThan(asset.duration.seconds, 0.35)
+    }
+
+    func testVideoConversionRespectsSquareCropDimensions() throws {
+        let workspace = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let videoURL = workspace.appendingPathComponent("square.mov")
+        try writeSampleVideo(to: videoURL)
+
+        var settings = LivePhotoConversionSettings.default
+        settings.cropMode = .square
+
+        let result = try LivePhotoConverter().convert(
+            sourceAt: videoURL,
+            kind: .video,
+            outputDirectory: workspace,
+            baseName: "square-output",
+            settings: settings
+        )
+
+        try assertLivePhotoOutputs(result, expectedBaseName: "square-output")
+
+        let stillImageSize = try stillImageSize(at: result.stillImageURL)
+        XCTAssertEqual(Int(stillImageSize.width), Int(stillImageSize.height))
+
+        let videoSize = try pairedVideoSize(at: result.pairedVideoURL)
+        XCTAssertEqual(Int(videoSize.width), Int(videoSize.height))
+    }
+
     private func assertLivePhotoOutputs(_ result: LivePhotoConversionResult, expectedBaseName: String) throws {
         XCTAssertEqual(result.stillImageURL.lastPathComponent, "\(expectedBaseName).jpg")
         XCTAssertEqual(result.pairedVideoURL.lastPathComponent, "\(expectedBaseName).mov")
@@ -79,6 +131,27 @@ final class LivePhotoConverterTests: XCTestCase {
         XCTAssertFalse(asset.tracks(withMediaType: .metadata).isEmpty)
         XCTAssertFalse(asset.tracks(withMediaType: .video).isEmpty)
         XCTAssertGreaterThan(asset.duration.seconds, 0)
+    }
+
+    private func stillImageSize(at url: URL) throws -> CGSize {
+        guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            throw NSError(domain: "LivePhotoConverterTests", code: 5)
+        }
+
+        let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any]
+        let width = properties?[kCGImagePropertyPixelWidth] as? CGFloat ?? 0
+        let height = properties?[kCGImagePropertyPixelHeight] as? CGFloat ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    private func pairedVideoSize(at url: URL) throws -> CGSize {
+        let asset = AVURLAsset(url: url)
+        guard let track = asset.tracks(withMediaType: .video).first else {
+            throw NSError(domain: "LivePhotoConverterTests", code: 6)
+        }
+
+        let transformed = track.naturalSize.applying(track.preferredTransform)
+        return CGSize(width: abs(transformed.width), height: abs(transformed.height))
     }
 
     private func makeTemporaryDirectory() throws -> URL {

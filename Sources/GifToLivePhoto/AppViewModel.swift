@@ -20,6 +20,8 @@ final class AppViewModel: ObservableObject {
     @Published var conversionSummary: ConversionSummary?
     @Published var sourcePreviewImage: NSImage?
     @Published var outputPreviewImage: NSImage?
+    @Published var videoTrimStartTime: Double = 0
+    @Published var videoTrimEndTime: Double = 0
 
     private let converter = LivePhotoConverter()
     private var cancellationToken: ConversionCancellationToken?
@@ -35,6 +37,18 @@ final class AppViewModel: ObservableObject {
 
     var currentFileDisplayName: String {
         sourceURL?.lastPathComponent ?? "No media selected"
+    }
+
+    var isVideoSource: Bool {
+        sourceKind == .video
+    }
+
+    var videoSourceDuration: Double {
+        previewMetadata?.totalDuration ?? 0
+    }
+
+    var selectedVideoClipDuration: Double {
+        max(0, videoTrimEndTime - videoTrimStartTime)
     }
 
     func chooseSourceMedia() {
@@ -75,7 +89,28 @@ final class AppViewModel: ObservableObject {
             return
         }
 
+        syncVideoClipSettings()
+        if isVideoSource {
+            currentScreen = .videoCrop
+            return
+        }
+
         currentScreen = .preview
+    }
+
+    func goToVideoCrop() {
+        guard isVideoSource else {
+            goToPreview()
+            return
+        }
+
+        currentScreen = .videoCrop
+    }
+
+    func applyVideoCropAndContinue() {
+        syncVideoClipSettings()
+        currentScreen = .preview
+        statusMessage = "Video clip settings updated."
     }
 
     func goHome() {
@@ -113,6 +148,8 @@ final class AppViewModel: ObservableObject {
             statusMessage = "Enter an export name."
             return
         }
+
+        syncVideoClipSettings()
 
         isConverting = true
         result = nil
@@ -254,8 +291,45 @@ final class AppViewModel: ObservableObject {
         sourceURL = nil
         sourceKind = nil
         outputName = ""
+        resetVideoClipState()
         currentScreen = .home
         statusMessage = "Select another GIF or video to start a new conversion."
+    }
+
+    func selectLastThreeSeconds() {
+        let duration = videoSourceDuration
+        guard duration > 0 else {
+            return
+        }
+
+        let clipLength = min(3, duration)
+        videoTrimStartTime = max(0, duration - clipLength)
+        videoTrimEndTime = duration
+        syncVideoClipSettings()
+    }
+
+    func updateVideoTrimStart(_ value: Double) {
+        let duration = videoSourceDuration
+        guard duration > 0 else {
+            videoTrimStartTime = 0
+            return
+        }
+
+        let clampedStart = min(max(value, 0), max(videoTrimEndTime - minimumVideoClipDuration, 0))
+        videoTrimStartTime = clampedStart
+        syncVideoClipSettings()
+    }
+
+    func updateVideoTrimEnd(_ value: Double) {
+        let duration = videoSourceDuration
+        guard duration > 0 else {
+            videoTrimEndTime = 0
+            return
+        }
+
+        let clampedEnd = max(min(value, duration), min(duration, videoTrimStartTime + minimumVideoClipDuration))
+        videoTrimEndTime = clampedEnd
+        syncVideoClipSettings()
     }
 
     private func loadSource(from url: URL) async {
@@ -273,7 +347,8 @@ final class AppViewModel: ObservableObject {
             if outputName.isEmpty {
                 outputName = url.deletingPathExtension().lastPathComponent
             }
-            currentScreen = .preview
+            initializeVideoClipState(for: payload.metadata)
+            currentScreen = kind == .video ? .videoCrop : .preview
         } catch {
             statusMessage = error.localizedDescription
         }
@@ -404,6 +479,37 @@ final class AppViewModel: ObservableObject {
         conversionSettings.enhanceColor = defaults.object(forKey: "settings.enhanceColor") as? Bool ?? true
     }
 
+    private func initializeVideoClipState(for metadata: SourcePreviewMetadata) {
+        guard metadata.kind == .video else {
+            resetVideoClipState()
+            return
+        }
+
+        let clampedClip = conversionSettings.videoClip.clamped(to: metadata.totalDuration, minimumDuration: minimumVideoClipDuration)
+        videoTrimStartTime = clampedClip.startTime
+        videoTrimEndTime = clampedClip.endTime ?? metadata.totalDuration
+        conversionSettings.videoClip = clampedClip
+    }
+
+    private func resetVideoClipState() {
+        videoTrimStartTime = 0
+        videoTrimEndTime = 0
+        conversionSettings.videoClip = VideoClipSettings()
+    }
+
+    private func syncVideoClipSettings() {
+        guard isVideoSource else {
+            conversionSettings.videoClip = VideoClipSettings()
+            return
+        }
+
+        let clip = VideoClipSettings(startTime: videoTrimStartTime, endTime: videoTrimEndTime)
+            .clamped(to: videoSourceDuration, minimumDuration: minimumVideoClipDuration)
+        videoTrimStartTime = clip.startTime
+        videoTrimEndTime = clip.endTime ?? videoSourceDuration
+        conversionSettings.videoClip = clip
+    }
+
     private static func totalSize(of urls: [URL]) -> Int64 {
         urls.reduce(0) { partialResult, url in
             let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -438,4 +544,6 @@ final class AppViewModel: ObservableObject {
         let transformed = track.naturalSize.applying(track.preferredTransform)
         return CGSize(width: abs(transformed.width), height: abs(transformed.height))
     }
+
+    private let minimumVideoClipDuration: Double = 0.1
 }
