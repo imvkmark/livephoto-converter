@@ -40,11 +40,15 @@ enum LivePhotoConverterError: LocalizedError {
     case imageDestinationUnavailable
     case stillImageWriteFailed
     case writerSetupFailed
+    case readerSetupFailed
     case pixelBufferCreationFailed
     case appendFailed
     case metadataSetupFailed
     case cancelled
     case emptyFrameSequence
+    case emptyVideoFrames
+    case unsupportedInput
+    case videoTrackUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -54,6 +58,8 @@ enum LivePhotoConverterError: LocalizedError {
             return "The JPEG still image could not be written."
         case .writerSetupFailed:
             return "The MOV writer could not be prepared."
+        case .readerSetupFailed:
+            return "The source video could not be read for export."
         case .pixelBufferCreationFailed:
             return "A video frame could not be converted into a pixel buffer."
         case .appendFailed:
@@ -64,6 +70,12 @@ enum LivePhotoConverterError: LocalizedError {
             return "The conversion was cancelled."
         case .emptyFrameSequence:
             return "The GIF does not contain any usable frames."
+        case .emptyVideoFrames:
+            return "The source video did not produce any readable frames."
+        case .unsupportedInput:
+            return "This file type is not supported for Live Photo conversion."
+        case .videoTrackUnavailable:
+            return "The selected video does not contain a readable video track."
         }
     }
 }
@@ -74,12 +86,43 @@ struct LivePhotoConverter {
     private let ciContext = CIContext(options: nil)
 
     func convert(
-        gifAt gifURL: URL,
+        sourceAt sourceURL: URL,
+        kind: SourceMediaKind,
         outputDirectory: URL,
         baseName: String,
         settings: LivePhotoConversionSettings = .default,
         cancellationToken: ConversionCancellationToken? = nil,
         progress: @escaping @Sendable (LivePhotoConversionProgress) -> Void = { _ in }
+    ) throws -> LivePhotoConversionResult {
+        switch kind {
+        case .gif:
+            return try convertGIF(
+                gifURL: sourceURL,
+                outputDirectory: outputDirectory,
+                baseName: baseName,
+                settings: settings,
+                cancellationToken: cancellationToken,
+                progress: progress
+            )
+        case .video:
+            return try convertVideo(
+                videoURL: sourceURL,
+                outputDirectory: outputDirectory,
+                baseName: baseName,
+                settings: settings,
+                cancellationToken: cancellationToken,
+                progress: progress
+            )
+        }
+    }
+
+    private func convertGIF(
+        gifURL: URL,
+        outputDirectory: URL,
+        baseName: String,
+        settings: LivePhotoConversionSettings,
+        cancellationToken: ConversionCancellationToken?,
+        progress: @escaping @Sendable (LivePhotoConversionProgress) -> Void
     ) throws -> LivePhotoConversionResult {
         try checkCancellation(cancellationToken)
         progress(.init(fraction: 0.05, currentFileFraction: 0.05, stage: "Decoding GIF frames"))
@@ -155,6 +198,68 @@ struct LivePhotoConverter {
         guard CGImageDestinationFinalize(destination) else {
             throw LivePhotoConverterError.stillImageWriteFailed
         }
+    }
+
+    private func convertVideo(
+        videoURL: URL,
+        outputDirectory: URL,
+        baseName: String,
+        settings: LivePhotoConversionSettings,
+        cancellationToken: ConversionCancellationToken?,
+        progress: @escaping @Sendable (LivePhotoConversionProgress) -> Void
+    ) throws -> LivePhotoConversionResult {
+        try checkCancellation(cancellationToken)
+        progress(.init(fraction: 0.06, currentFileFraction: 0.06, stage: "Reading video track"))
+
+        let asset = AVURLAsset(url: videoURL)
+        guard let videoTrack = asset.tracks(withMediaType: .video).first else {
+            throw LivePhotoConverterError.videoTrackUnavailable
+        }
+
+        let clipRange = videoClipTimeRange(for: asset, settings: settings)
+
+        let sourceSize = absoluteVideoSize(for: videoTrack)
+        let outputSize = videoSize(for: sourceSize, cropMode: settings.cropMode)
+        let assetIdentifier = UUID().uuidString
+        let sanitizedBaseName = baseName.isEmpty ? "LivePhoto" : baseName
+        let stillImageURL = outputDirectory.appendingPathComponent("\(sanitizedBaseName).jpg")
+        let pairedVideoURL = outputDirectory.appendingPathComponent("\(sanitizedBaseName).mov")
+
+        try fileManager.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        try removeIfNeeded(at: stillImageURL)
+        try removeIfNeeded(at: pairedVideoURL)
+
+        try checkCancellation(cancellationToken)
+        progress(.init(fraction: 0.2, currentFileFraction: 0.2, stage: "Preparing still image"))
+
+        let previewTime = clipRange.start + CMTime(seconds: max(clipRange.duration.seconds / 2, 0), preferredTimescale: timescale)
+        let stillFrame = try generateStillImage(from: asset, at: previewTime)
+        let processedStill = try processedImage(from: stillFrame, outputSize: outputSize, settings: settings)
+        try writeStillImage(processedStill, to: stillImageURL, assetIdentifier: assetIdentifier, quality: settings.quality)
+
+        try checkCancellation(cancellationToken)
+        progress(.init(fraction: 0.36, currentFileFraction: 0.36, stage: "Encoding motion video"))
+
+        try writeMotionVideo(
+            from: asset,
+            videoTrack: videoTrack,
+            timeRange: clipRange,
+            outputSize: outputSize,
+            to: pairedVideoURL,
+            assetIdentifier: assetIdentifier,
+            settings: settings,
+            cancellationToken: cancellationToken,
+            progress: { frameFraction in
+                let normalized = 0.36 + (frameFraction * 0.64)
+                progress(.init(fraction: normalized, currentFileFraction: frameFraction, stage: "Encoding motion video"))
+            }
+        )
+
+        return LivePhotoConversionResult(
+            stillImageURL: stillImageURL,
+            pairedVideoURL: pairedVideoURL,
+            assetIdentifier: assetIdentifier
+        )
     }
 
     private func writeMotionVideo(
@@ -264,6 +369,150 @@ struct LivePhotoConverter {
         }
     }
 
+    private func writeMotionVideo(
+        from asset: AVAsset,
+        videoTrack: AVAssetTrack,
+        timeRange: CMTimeRange,
+        outputSize: CGSize,
+        to url: URL,
+        assetIdentifier: String,
+        settings: LivePhotoConversionSettings,
+        cancellationToken: ConversionCancellationToken?,
+        progress: @escaping (Double) -> Void
+    ) throws {
+        let reader = try AVAssetReader(asset: asset)
+        let readerOutput = AVAssetReaderTrackOutput(
+            track: videoTrack,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ]
+        )
+        readerOutput.alwaysCopiesSampleData = false
+
+        guard reader.canAdd(readerOutput) else {
+            throw LivePhotoConverterError.readerSetupFailed
+        }
+        reader.add(readerOutput)
+        reader.timeRange = timeRange
+
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let averageBitRate = max(2_000_000, Int(Double(outputSize.width * outputSize.height) * 7.5 * settings.quality))
+        let videoInput = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: outputSize.width,
+                AVVideoHeightKey: outputSize.height,
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: averageBitRate,
+                    AVVideoMaxKeyFrameIntervalKey: max(Int(videoTrack.nominalFrameRate.rounded()), settings.frameRate)
+                ]
+            ]
+        )
+        videoInput.expectsMediaDataInRealTime = false
+
+        let pixelBufferAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB,
+                kCVPixelBufferWidthKey as String: outputSize.width,
+                kCVPixelBufferHeightKey as String: outputSize.height,
+                kCVPixelBufferCGImageCompatibilityKey as String: true,
+                kCVPixelBufferCGBitmapContextCompatibilityKey as String: true
+            ]
+        )
+
+        guard writer.canAdd(videoInput) else {
+            throw LivePhotoConverterError.writerSetupFailed
+        }
+        writer.add(videoInput)
+
+        let metadataInput = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: try stillImageTimeMetadataDescription())
+        let metadataAdaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: metadataInput)
+
+        guard writer.canAdd(metadataInput) else {
+            throw LivePhotoConverterError.metadataSetupFailed
+        }
+        writer.add(metadataInput)
+
+        writer.metadata = [contentIdentifierMetadataItem(for: assetIdentifier)]
+
+        guard reader.startReading() else {
+            throw reader.error ?? LivePhotoConverterError.readerSetupFailed
+        }
+
+        guard writer.startWriting() else {
+            throw writer.error ?? LivePhotoConverterError.writerSetupFailed
+        }
+
+        writer.startSession(atSourceTime: .zero)
+
+        let stillTime = CMTime(seconds: timeRange.duration.seconds / 2, preferredTimescale: timescale)
+        try appendStillImageTimeMetadata(
+            at: stillTime,
+            duration: CMTime(seconds: 0.03, preferredTimescale: timescale),
+            adaptor: metadataAdaptor,
+            input: metadataInput
+        )
+
+        let estimatedFrameCount = max(Int((timeRange.duration.seconds * Double(max(videoTrack.nominalFrameRate, 1))).rounded()), 1)
+        var processedFrames = 0
+        let trackTransform = videoTrack.preferredTransform
+
+        while reader.status == .reading {
+            try checkCancellation(cancellationToken)
+            waitUntilReady(videoInput)
+
+            guard let sampleBuffer = readerOutput.copyNextSampleBuffer() else {
+                break
+            }
+
+            guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+                throw LivePhotoConverterError.pixelBufferCreationFailed
+            }
+
+            let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            let outputPresentationTime = max(CMTime.zero, presentationTime - timeRange.start)
+            let processedFrame = try processedImage(from: imageBuffer, applying: trackTransform, outputSize: outputSize, settings: settings)
+            guard let pixelBufferPool = pixelBufferAdaptor.pixelBufferPool else {
+                throw LivePhotoConverterError.pixelBufferCreationFailed
+            }
+
+            let buffer = try makePixelBuffer(from: processedFrame, size: outputSize, pool: pixelBufferPool)
+            guard pixelBufferAdaptor.append(buffer, withPresentationTime: outputPresentationTime) else {
+                throw writer.error ?? LivePhotoConverterError.appendFailed
+            }
+
+            processedFrames += 1
+            progress(min(Double(processedFrames) / Double(estimatedFrameCount), 0.99))
+        }
+
+        if reader.status == .failed {
+            throw reader.error ?? LivePhotoConverterError.readerSetupFailed
+        }
+
+        guard processedFrames > 0 else {
+            throw LivePhotoConverterError.emptyVideoFrames
+        }
+
+        videoInput.markAsFinished()
+        metadataInput.markAsFinished()
+
+        let semaphore = DispatchSemaphore(value: 0)
+        var finishError: Error?
+
+        writer.finishWriting {
+            finishError = writer.error
+            semaphore.signal()
+        }
+
+        semaphore.wait()
+
+        if let finishError {
+            throw finishError
+        }
+    }
+
     private func preparedFrames(
         from gif: DecodedGIF,
         settings: LivePhotoConversionSettings,
@@ -326,8 +575,23 @@ struct LivePhotoConverter {
 
     private func processedImage(from image: CGImage, outputSize: CGSize, settings: LivePhotoConversionSettings) throws -> CGImage {
         let ciImage = CIImage(cgImage: image)
-        let cropRect = aspectFillRect(sourceSize: ciImage.extent.size, canvasSize: outputSize)
-        let translated = ciImage.transformed(by: CGAffineTransform(translationX: -cropRect.origin.x, y: -cropRect.origin.y))
+        return try processedImage(from: ciImage, outputSize: outputSize, settings: settings)
+    }
+
+    private func processedImage(from pixelBuffer: CVPixelBuffer, outputSize: CGSize, settings: LivePhotoConversionSettings) throws -> CGImage {
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        return try processedImage(from: ciImage, outputSize: outputSize, settings: settings)
+    }
+
+    private func processedImage(from pixelBuffer: CVPixelBuffer, applying transform: CGAffineTransform, outputSize: CGSize, settings: LivePhotoConversionSettings) throws -> CGImage {
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer).transformed(by: transform)
+        return try processedImage(from: normalizedImage(ciImage), outputSize: outputSize, settings: settings)
+    }
+
+    private func processedImage(from ciImage: CIImage, outputSize: CGSize, settings: LivePhotoConversionSettings) throws -> CGImage {
+        let normalized = normalizedImage(ciImage)
+        let cropRect = aspectFillRect(sourceSize: normalized.extent.size, canvasSize: outputSize)
+        let translated = normalized.transformed(by: CGAffineTransform(translationX: -cropRect.origin.x, y: -cropRect.origin.y))
 
         let scaleTransform = CGAffineTransform(
             scaleX: outputSize.width / cropRect.size.width,
@@ -357,6 +621,34 @@ struct LivePhotoConverter {
         }
 
         return rendered
+    }
+
+    private func normalizedImage(_ image: CIImage) -> CIImage {
+        let extent = image.extent.integral
+        guard extent.origin != .zero else {
+            return image
+        }
+
+        return image.transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+    }
+
+    private func generateStillImage(from asset: AVAsset, at time: CMTime) throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        return try generator.copyCGImage(at: time, actualTime: nil)
+    }
+
+    private func absoluteVideoSize(for track: AVAssetTrack) -> CGSize {
+        let transformed = track.naturalSize.applying(track.preferredTransform)
+        return CGSize(width: abs(transformed.width), height: abs(transformed.height))
+    }
+
+    private func videoClipTimeRange(for asset: AVAsset, settings: LivePhotoConversionSettings) -> CMTimeRange {
+        let assetDuration = max(asset.duration.seconds, 0)
+        let clip = settings.videoClip.clamped(to: assetDuration)
+        let start = CMTime(seconds: clip.startTime, preferredTimescale: timescale)
+        let end = CMTime(seconds: clip.endTime ?? assetDuration, preferredTimescale: timescale)
+        return CMTimeRange(start: start, end: end)
     }
 
     private func aspectFillRect(sourceSize: CGSize, canvasSize: CGSize) -> CGRect {

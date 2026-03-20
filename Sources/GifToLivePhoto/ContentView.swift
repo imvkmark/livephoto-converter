@@ -11,6 +11,8 @@ struct ContentView: View {
             switch viewModel.currentScreen {
             case .home:
                 homeScreen
+            case .videoCrop:
+                videoCropScreen
             case .preview:
                 previewScreen
             case .converting:
@@ -22,15 +24,15 @@ struct ContentView: View {
     }
 
     private var homeScreen: some View {
-        AppWindowCard(title: "GIF to Live Photo") {
+        AppWindowCard(title: "Media to Live Photo") {
             HStack(spacing: 28) {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text("Turn playful GIF loops into polished Live Photos.")
+                        Text("Turn short GIFs and videos into polished Live Photos.")
                             .font(.system(size: 40, weight: .bold, design: .rounded))
                             .foregroundStyle(AppPalette.ink)
 
-                        Text("Pick a GIF, tune the motion, and export a paired still image plus MOV resource that Photos can recognize as a Live Photo.")
+                        Text("Pick a GIF or video, tune the output, and export a paired still image plus MOV resource that Photos can recognize as a Live Photo.")
                             .font(.system(size: 16, weight: .medium, design: .rounded))
                             .foregroundStyle(AppPalette.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -51,7 +53,7 @@ struct ContentView: View {
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
                                 .foregroundStyle(.white.opacity(0.95))
 
-                            FlowStep(index: 1, title: "Choose GIF", detail: "Load one animated GIF from your Mac.")
+                            FlowStep(index: 1, title: "Choose Media", detail: "Load one animated GIF or short video from your Mac.")
                             FlowStep(index: 2, title: "Preview and tune", detail: "Adjust duration, frame rate, crop, and enhancements.")
                             FlowStep(index: 3, title: "Export Live Photo", detail: "Create a paired JPG + MOV set ready for Photos.")
                         }
@@ -63,11 +65,11 @@ struct ContentView: View {
 
                 VStack(alignment: .leading, spacing: 18) {
                     actionPanel(
-                        title: "Source GIF",
-                        subtitle: "Choose the animation to convert.",
-                        body: viewModel.gifURL?.path ?? "No file selected yet.",
-                        buttonTitle: "Choose GIF",
-                        buttonAction: viewModel.chooseGIF
+                        title: "Source Media",
+                        subtitle: "Choose the GIF or video to convert.",
+                        body: viewModel.sourceURL?.path ?? "No file selected yet.",
+                        buttonTitle: "Choose Media",
+                        buttonAction: viewModel.chooseSourceMedia
                     )
 
                     actionPanel(
@@ -97,7 +99,7 @@ struct ContentView: View {
                     .background(AppPalette.softCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
                     HStack(spacing: 12) {
-                        SmallStatCard(title: "Frames", value: "\(viewModel.previewMetadata?.frameCount ?? 0)")
+                        SmallStatCard(title: viewModel.previewMetadata?.detailLabel ?? "Source", value: viewModel.previewMetadata?.detailValue ?? "-")
                         SmallStatCard(title: "Duration", value: durationText(viewModel.previewMetadata?.totalDuration ?? 0))
                         SmallStatCard(title: "Size", value: byteCountText(viewModel.previewMetadata?.fileSize ?? 0))
                     }
@@ -126,6 +128,142 @@ struct ContentView: View {
         .frame(width: 1120, height: 760)
     }
 
+    private var videoCropScreen: some View {
+        AppWindowCard(title: "Crop and Trim Video") {
+            HStack(spacing: 0) {
+                HStack(spacing: 32) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Circle()
+                                .fill(AppPalette.primary)
+                                .frame(width: 8, height: 8)
+                            Text("Crop Area")
+                                .font(.system(size: 16, weight: .bold, design: .rounded))
+                                .foregroundStyle(AppPalette.ink)
+                            Spacer()
+                            Text(viewModel.previewMetadata?.sizeText ?? "-")
+                                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                .foregroundStyle(AppPalette.muted)
+                        }
+
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Color.black)
+
+                            if let image = viewModel.sourcePreviewImage {
+                                Image(nsImage: image)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 4)
+                                            .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [5]))
+                                            .foregroundStyle(.white.opacity(0.8))
+                                            .padding(40)
+                                    )
+                            } else {
+                                placeholderPreview(height: 480)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(red: 0.95, green: 0.96, blue: 0.97), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(AppPalette.stroke, lineWidth: 1)
+                        )
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    VStack(alignment: .leading, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            settingTitle("Aspect Ratio")
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                                ForEach(CropMode.allCases) { mode in
+                                    selectablePill(title: mode.title, isSelected: viewModel.conversionSettings.cropMode == mode) {
+                                        viewModel.conversionSettings.cropMode = mode
+                                    }
+                                }
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            settingTitle("Trim Range")
+                            VStack(spacing: 16) {
+                                sliderCard(
+                                    title: "Start Time",
+                                    valueText: durationText(viewModel.videoTrimStartTime),
+                                    value: Binding(
+                                        get: { viewModel.videoTrimStartTime },
+                                        set: { viewModel.updateVideoTrimStart($0) }
+                                    ),
+                                    range: 0 ... max(viewModel.videoSourceDuration, 0.1)
+                                )
+
+                                sliderCard(
+                                    title: "End Time",
+                                    valueText: durationText(viewModel.videoTrimEndTime),
+                                    value: Binding(
+                                        get: { viewModel.videoTrimEndTime },
+                                        set: { viewModel.updateVideoTrimEnd($0) }
+                                    ),
+                                    range: 0 ... max(viewModel.videoSourceDuration, 0.1)
+                                )
+
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text("Start")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(AppPalette.muted)
+                                        Text(durationText(viewModel.videoTrimStartTime))
+                                            .font(.system(size: 14, weight: .bold, design: .monospaced))
+                                    }
+                                    Spacer()
+                                    Button("Use Last 3 Seconds", action: viewModel.selectLastThreeSeconds)
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                                        .foregroundStyle(AppPalette.primary)
+                                    VStack(alignment: .trailing) {
+                                        Text("End")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(AppPalette.muted)
+                                        Text(durationText(viewModel.videoTrimEndTime))
+                                            .font(.system(size: 14, weight: .bold, design: .monospaced))
+                                    }
+                                }
+
+                                infoCard(
+                                    title: "Selected Clip",
+                                    detail: "\(durationText(viewModel.selectedVideoClipDuration)) selected from a \(durationText(viewModel.videoSourceDuration)) source clip."
+                                )
+                            }
+                            .padding(16)
+                            .background(AppPalette.softCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+
+                        Spacer()
+
+                        VStack(spacing: 12) {
+                            Button(action: viewModel.applyVideoCropAndContinue) {
+                                Text("Apply and Preview")
+                                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 16)
+                            }
+                            .buttonStyle(GradientActionButtonStyle())
+
+                            secondaryButton("Cancel", action: viewModel.goHome)
+                        }
+                    }
+                    .frame(width: 320)
+                }
+                .padding(32)
+            }
+        }
+        .frame(width: 1120, height: 760)
+    }
+
+
+
     private var previewScreen: some View {
         AppWindowCard(title: previewTitle) {
             VStack(spacing: 0) {
@@ -133,13 +271,13 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 32) {
                         HStack(alignment: .top, spacing: 32) {
                             previewColumn(
-                                title: "Original GIF Preview",
+                                title: "Original Media Preview",
                                 accent: AppPalette.grayAccent,
                                 image: viewModel.sourcePreviewImage,
                                 info: [
                                     "Duration: \(durationText(viewModel.previewMetadata?.totalDuration ?? 0))",
                                     "Resolution: \(viewModel.previewMetadata?.sizeText ?? "-")",
-                                    "Frames: \(viewModel.previewMetadata?.frameCount ?? 0)"
+                                    sourceDetailText
                                 ],
                                 buttonTitle: "Source"
                             )
@@ -149,7 +287,7 @@ struct ContentView: View {
                                 accent: AppPalette.primary,
                                 image: viewModel.outputPreviewImage ?? viewModel.sourcePreviewImage,
                                 info: [
-                                    "Duration: \(durationText((viewModel.previewMetadata?.totalDuration ?? 0) * viewModel.conversionSettings.durationMultiplier))",
+                                    "Duration: \(durationText(predictedDuration))",
                                     "Resolution: \(predictedResolutionText)",
                                     "Est. size: \(estimatedOutputText)"
                                 ],
@@ -180,6 +318,9 @@ struct ContentView: View {
 
                     HStack(spacing: 12) {
                         secondaryButton("Cancel", action: viewModel.goHome)
+                        if !isGIFSource {
+                            secondaryButton("Crop and Trim", action: viewModel.goToVideoCrop)
+                        }
                         secondaryButton("Save as Default", action: viewModel.saveDefaultSettings)
                         Button(action: {
                             Task {
@@ -202,6 +343,7 @@ struct ContentView: View {
         }
         .frame(width: 1200, height: 920)
     }
+
 
     private var progressScreen: some View {
         AppWindowCard(title: "Converting Files") {
@@ -295,7 +437,7 @@ struct ContentView: View {
                     spacer(24)
                     headline("Conversion Complete!")
                     spacer(8)
-                    caption("Your GIF has been exported as a paired Live Photo resource set.")
+                    caption("Your source media has been exported as a paired Live Photo resource set.")
                     spacer(32)
 
                     HStack(spacing: 16) {
@@ -364,73 +506,117 @@ struct ContentView: View {
     }
 
     private var settingsPanel: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            Text("Adjustment Controls")
-                .font(.system(size: 16, weight: .bold, design: .rounded))
-                .foregroundStyle(AppPalette.ink)
-
-            HStack(alignment: .top, spacing: 32) {
-                VStack(alignment: .leading, spacing: 18) {
-                    sliderCard(title: "Live Photo Duration", valueText: durationText((viewModel.previewMetadata?.totalDuration ?? 0) * viewModel.conversionSettings.durationMultiplier), value: $viewModel.conversionSettings.durationMultiplier, range: 0.6 ... 2.4)
-
-                    sliderCard(title: "Output Frame Rate", valueText: "\(viewModel.conversionSettings.frameRate) FPS", value: Binding(
-                        get: { Double(viewModel.conversionSettings.frameRate) },
-                        set: { viewModel.conversionSettings.frameRate = Int($0.rounded()) }
-                    ), range: 12 ... 30)
+        VStack(alignment: .leading, spacing: 28) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Adjustment Controls")
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .foregroundStyle(AppPalette.ink)
+                    Text("Fine-tune how your Live Photo is generated.")
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .foregroundStyle(AppPalette.muted)
                 }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-
-                VStack(alignment: .leading, spacing: 18) {
-                    sliderCard(title: "Output Quality", valueText: "\(Int(viewModel.conversionSettings.quality * 100))%", value: $viewModel.conversionSettings.quality, range: 0.4 ... 1.0)
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        settingTitle("Loop Mode")
-                        HStack(spacing: 12) {
-                            ForEach(LoopMode.allCases) { mode in
-                                selectablePill(title: mode.title, isSelected: viewModel.conversionSettings.loopMode == mode) {
-                                    viewModel.conversionSettings.loopMode = mode
-                                }
-                            }
+                Spacer()
+                
+                if !isGIFSource {
+                    Button(action: viewModel.goToVideoCrop) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "crop.rotate")
+                            Text("Edit Crop & Trim")
                         }
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(AppPalette.primary.opacity(0.1), in: Capsule())
+                        .foregroundStyle(AppPalette.primary)
                     }
+                    .buttonStyle(.plain)
                 }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-
-                VStack(alignment: .leading, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        settingTitle("Crop and Scale")
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 62), spacing: 8)], spacing: 8) {
-                            ForEach(CropMode.allCases) { mode in
-                                selectablePill(title: mode.title, isSelected: viewModel.conversionSettings.cropMode == mode) {
-                                    viewModel.conversionSettings.cropMode = mode
-                                }
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        settingTitle("Enhancements")
-                        toggleCard(title: "Smart Sharpen", isOn: $viewModel.conversionSettings.sharpen)
-                        toggleCard(title: "Color Boost", isOn: $viewModel.conversionSettings.enhanceColor)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
 
-            HStack {
-                Spacer()
-                Button("Apply Adjustments") {}
-                    .buttonStyle(.plain)
-                    .foregroundStyle(AppPalette.primary)
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 10)
-                    .background(Color(red: 0.95, green: 0.91, blue: 1.0), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(spacing: 24) {
+                HStack(alignment: .top, spacing: 32) {
+                    VStack(alignment: .leading, spacing: 20) {
+                        settingSectionTitle("Timing & Motion")
+                        
+                        if isGIFSource {
+                            sliderCard(title: "Duration Multiplier", valueText: durationText((viewModel.previewMetadata?.totalDuration ?? 0) * viewModel.conversionSettings.durationMultiplier), value: $viewModel.conversionSettings.durationMultiplier, range: 0.6 ... 2.4)
+
+                            sliderCard(title: "Frame Rate", valueText: "\(viewModel.conversionSettings.frameRate) FPS", value: Binding(
+                                get: { Double(viewModel.conversionSettings.frameRate) },
+                                set: { viewModel.conversionSettings.frameRate = Int($0.rounded()) }
+                            ), range: 12 ... 30)
+                        } else {
+                            infoCard(title: "Video Timing", detail: "Natural timing is preserved. Use 'Edit Crop & Trim' to adjust the clip range.")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        settingSectionTitle("Visual Quality")
+                        
+                        sliderCard(title: "Export Quality", valueText: "\(Int(viewModel.conversionSettings.quality * 100))%", value: $viewModel.conversionSettings.quality, range: 0.4 ... 1.0)
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            if isGIFSource {
+                                settingTitle("Loop Mode")
+                                HStack(spacing: 8) {
+                                    ForEach(LoopMode.allCases) { mode in
+                                        selectablePill(title: mode.title, isSelected: viewModel.conversionSettings.loopMode == mode) {
+                                            viewModel.conversionSettings.loopMode = mode
+                                        }
+                                    }
+                                }
+                            } else {
+                                infoCard(title: "Original Motion", detail: "Video inputs keep their original forward playback.")
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        settingSectionTitle("Enhancements")
+                        
+                        VStack(alignment: .leading, spacing: 10) {
+                            toggleCard(title: "Smart Sharpen", isOn: $viewModel.conversionSettings.sharpen)
+                            toggleCard(title: "Color Boost", isOn: $viewModel.conversionSettings.enhanceColor)
+                        }
+                        
+                        VStack(alignment: .leading, spacing: 12) {
+                            settingTitle("Quick Crop")
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 60), spacing: 6)], spacing: 6) {
+                                ForEach(CropMode.allCases) { mode in
+                                    selectablePill(title: mode.title, isSelected: viewModel.conversionSettings.cropMode == mode) {
+                                        viewModel.conversionSettings.cropMode = mode
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
             }
         }
-        .padding(24)
-        .background(AppPalette.softCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(28)
+        .background(AppPalette.softCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(AppPalette.stroke, lineWidth: 1)
+        )
     }
+
+    private func settingSectionTitle(_ title: String) -> some View {
+        HStack(spacing: 8) {
+            Rectangle()
+                .fill(AppPalette.primary)
+                .frame(width: 3, height: 14)
+            Text(title.uppercased())
+                .font(.system(size: 11, weight: .black, design: .rounded))
+                .foregroundStyle(AppPalette.muted)
+                .kerning(1.2)
+        }
+    }
+
 
     private func previewColumn(title: String, accent: Color, image: NSImage?, info: [String], buttonTitle: String, isLivePreview: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -659,6 +845,25 @@ struct ContentView: View {
         )
     }
 
+    private func infoCard(title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundStyle(AppPalette.ink)
+            Text(detail)
+                .font(.system(size: 13, weight: .medium, design: .rounded))
+                .foregroundStyle(AppPalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(AppPalette.stroke, lineWidth: 1)
+        )
+    }
+
     private func placeholderPreview(height: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: 16, style: .continuous)
             .fill(
@@ -772,8 +977,8 @@ struct ContentView: View {
     }
 
     private var previewTitle: String {
-        if let gifURL = viewModel.gifURL {
-            return "Preview - \(gifURL.lastPathComponent)"
+        if let sourceURL = viewModel.sourceURL {
+            return "Preview - \(sourceURL.lastPathComponent)"
         }
         return "Preview"
     }
@@ -791,12 +996,47 @@ struct ContentView: View {
         return viewModel.previewMetadata?.sizeText ?? "-"
     }
 
+    private var predictedDuration: Double {
+        guard let metadata = viewModel.previewMetadata else {
+            return 0
+        }
+
+        switch metadata.kind {
+        case .gif:
+            return metadata.totalDuration * viewModel.conversionSettings.durationMultiplier
+        case .video:
+            return viewModel.selectedVideoClipDuration
+        }
+    }
+
+    private var sourceDetailText: String {
+        guard let metadata = viewModel.previewMetadata else {
+            return "Source: -"
+        }
+
+        return "\(metadata.detailLabel): \(metadata.detailValue)"
+    }
+
+    private var isGIFSource: Bool {
+        viewModel.previewMetadata?.kind == .gif
+    }
+
     private var estimatedOutputText: String {
-        guard let fileSize = viewModel.previewMetadata?.fileSize else {
+        guard let metadata = viewModel.previewMetadata else {
             return "-"
         }
-        let multiplier = 1 + viewModel.conversionSettings.quality * 0.55 + (viewModel.conversionSettings.durationMultiplier - 1) * 0.2
-        let estimate = Int64(Double(fileSize) * multiplier)
+
+        let multiplier: Double
+        switch metadata.kind {
+        case .gif:
+            multiplier = 1 + viewModel.conversionSettings.quality * 0.55 + (viewModel.conversionSettings.durationMultiplier - 1) * 0.2
+        case .video:
+            let sourceDuration = max(metadata.totalDuration, 0.1)
+            let clipRatio = viewModel.selectedVideoClipDuration / sourceDuration
+            multiplier = (0.72 + viewModel.conversionSettings.quality * 0.42) * clipRatio.clamped(to: 0.05 ... 1)
+        }
+
+        let estimate = Int64(Double(metadata.fileSize) * multiplier)
         return byteCountText(estimate)
     }
 

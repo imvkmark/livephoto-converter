@@ -15,6 +15,10 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "GifToLivePhoto"
+        ),
+        .testTarget(
+            name: "GifToLivePhotoTests",
+            dependencies: ["GifToLivePhoto"]
         )
     ]
 )
